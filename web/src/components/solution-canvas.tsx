@@ -11,6 +11,7 @@ import { isWrittenOutput, writtenOutputs } from "@/lib/deliveries";
 import { Artifacts } from "./artifacts";
 import { implementationLabels, solutionTypeLabels } from "./implementation-tracker";
 import { GenerationNotice } from "./ai-notice";
+import { FieldSuggestions } from "./field-suggestions";
 
 export function SolutionCanvas({ workspace, refinement, onRefinementChange }: {
   workspace: Workspace; refinement: string; onRefinementChange: (value: string) => void;
@@ -100,6 +101,8 @@ export function SolutionCanvas({ workspace, refinement, onRefinementChange }: {
       <label>{t("Promptin tai suunnitelman tarkennukset")}<textarea rows={3} maxLength={5000} value={draftRefinement}
         placeholder={t("Esim. rajaa ensimmäinen pilotti ilman integraatioita; käytä nykyistä CRM:ää; keskity prosessimuutokseen.")}
         onChange={(event) => setDraftRefinement(event.target.value)} /></label>
+      <FieldSuggestions key={`${candidate.id}/${target}`} candidateId={candidate.id} outputType={target}
+        fields={[{ field: "refinement", value: draftRefinement, fill: setDraftRefinement }]} />
       <button className="button-secondary" onClick={() => { onRefinementChange(draftRefinement); setNotice(t("Tarkennettu luonnos on koottu paikallisesti. Tarkennukset tallentuvat myös hyväksyttävään toimitukseen.")); }}>{t("Koosta tarkennettu luonnos")}</button>
       <div className="flex flex-wrap gap-2">
         <button className={target === "prompt" ? "button-primary" : "button-secondary"} onClick={() => { setTarget("prompt"); setNotice(null); }}>{t("Toteutusprompti")}</button>

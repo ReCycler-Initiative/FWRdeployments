@@ -7,6 +7,7 @@ import { useState, type FormEvent } from "react";
 import { z } from "zod";
 import { postJson, requestJson } from "@/lib/client-api";
 import type { SolutionCandidate } from "@/lib/types";
+import { FieldSuggestions } from "./field-suggestions";
 
 export const implementationLabels = {
   NOT_STARTED: "Ei aloitettu", IN_PROGRESS: "Työn alla", BLOCKED: "Estynyt",
@@ -22,6 +23,7 @@ export function ImplementationTracker({ id, candidate, locked, onSaved }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [notes, setNotes] = useState(candidate.implementation_notes);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
@@ -49,7 +51,9 @@ export function ImplementationTracker({ id, candidate, locked, onSaved }: {
         {Object.entries(implementationLabels).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
       </select></label>
       <label>{t("Linkki tuotokseen tai jatkotyöhön")}<input name="url" type="url" defaultValue={candidate.implementation_url ?? ""} placeholder="https://..." maxLength={1000} disabled={locked || busy} /></label>
-      <label>{t("Edistyminen, esteet ja seuraavat askeleet")}<textarea name="notes" rows={4} maxLength={10000} defaultValue={candidate.implementation_notes} disabled={locked || busy} /></label>
+      <label>{t("Edistyminen, esteet ja seuraavat askeleet")}<textarea name="notes" rows={4} maxLength={10000} value={notes} onChange={(event) => setNotes(event.target.value)} disabled={locked || busy} /></label>
+      <FieldSuggestions candidateId={candidate.id} disabled={locked || busy}
+        fields={[{ field: "tracking", value: notes, fill: setNotes }]} />
       <button className="button-primary" disabled={locked || busy}>{busy ? t("Tallennetaan…") : t("Päivitä ratkaisun tila")}</button>
       <p className="field-hint">{locked ? t("Agentit päivittävät tilaa ketjun aikana. Manuaalinen katselmointi onnistuu sen jälkeen.") : t("Manuaalinen seuranta: GitHub-linkki ei vielä synkronoi issueiden tai PR:ien tilaa automaattisesti.")}</p>
     </form>

@@ -16,6 +16,9 @@ h1 { font-size: clamp(1.65rem, 3vw, 2.25rem); font-weight: 750; letter-spacing: 
 h2 { font-size: 1.15rem; font-weight: 700; line-height: 1.4; letter-spacing: -.02em; }
 h3 { font-weight: 700; }
 label { display: flex; flex-direction: column; gap: .5rem; font-size: .875rem; font-weight: 600; }
+label:has(> [required]) { display: block; }
+label:has(> [required])::before { content: "* " / ""; color: #b91c1c; }
+label > [required] { display: block; margin-top: .5rem; }
 input, textarea, select { width: 100%; border: 1px solid #cbd5e1; border-radius: .6rem; padding: .7rem .85rem; background: #fff; color: #17253f; font-size: .875rem; font-weight: 400; }
 textarea { resize: vertical; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; }

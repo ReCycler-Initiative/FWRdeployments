@@ -11,9 +11,11 @@ from app.models import OutputSection, RoleOutput, Synthesis, WrittenOutput
 from app.outputs import OUTPUTS, generate_output
 from app.paths import artifact_file
 from app.pipeline.signals import signals
+from app.pipeline.analysis_evidence import EvidenceNotes, INPUT_BYTES, encoded_size
 from app.pipeline.synthesize import generate_agenda, synthesize
 from app.pipeline.transcribe import transcribe
 from app.providers import require_openai
+from app.suggestions import SuggestionRequest, Suggestions, suggest
 
 
 class WorkflowTests(unittest.IsolatedAsyncioTestCase):
@@ -25,6 +27,19 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
             "documents": [{"filename": "Prosessi", "content_text": "Kopiointi käsin"}],
             "previous_workshops": [{"title": "Työpaja 1"}],
         }
+
+    async def test_field_suggestions_only_return_requested_drafts_for_selected_solution(self):
+        body = SuggestionRequest(fields=["hypothesis"], candidate_id=uuid4())
+        context = {"project": {"language": "fi"}, "candidate": {"title": "Automatisoitu hinnoittelujärjestelmä"}}
+        draft = Suggestions.model_validate({"suggestions": [
+            {"field": "hypothesis", "text": "Vertaa pilotissa hinnoitteluun kuluvaa aikaa lähtötasoon."}]})
+        with patch("app.suggestions.structured", new_callable=AsyncMock, return_value=draft) as provider:
+            self.assertEqual(await suggest(self.settings, body, context), draft)
+            self.assertEqual(provider.call_args.args[3]["candidate"], context["candidate"])
+            self.assertEqual(provider.call_args.args[3]["requested_fields"], ["hypothesis"])
+            self.assertEqual(provider.call_args.kwargs["language"], "fi")
+            with self.assertRaisesRegex(ValueError, "Invalid suggestion fields"):
+                await suggest(self.settings, SuggestionRequest(fields=["rationale"]), context)
 
     def output_context(self, language="fi"):
         candidate = {"id": uuid4(), "title": "Omistajuuden selvitys", "summary": "Selvitä käsityön syyt",
@@ -134,6 +149,39 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(args[3]["transcript_vtt"], transcript)
         self.assertEqual(args[3]["documents"], self.context["documents"])
         self.assertEqual(args[3]["signal_fusion"]["signals"], [])
+
+    async def test_long_analysis_covers_every_segment_and_keeps_source_identity(self):
+        source_id = uuid4()
+        cue = "00:00:01.000 --> 00:00:04.000\nPäätös odottaa hyväksyntää.\n\n"
+        transcript = "WEBVTT\n\n" + cue * 5000 + "Viimeinen havainto."
+        part = {"id": source_id, "title": "Pitkä työpaja", "filename": "pitka.vtt", "content": transcript}
+        context = {**self.context, "analysis_transcripts": [{k: part[k] for k in ("id", "title", "filename")}]}
+        observations = await signals(self.settings, uuid4(), {}, transcript)
+        expected = await synthesize(self.settings, context, transcript, observations)
+        for point in expected.pain_points:
+            point.transcript_id = source_id
+            point.quote = "Päätös odottaa hyväksyntää."
+        segments = []
+
+        async def extract(_settings, _schema, _instruction, payload, **_kwargs):
+            self.assertLessEqual(encoded_size(payload), INPUT_BYTES)
+            segments.append(payload["source_text"])
+            return EvidenceNotes(findings="Odotus", passages=["Päätös odottaa hyväksyntää."])
+
+        with patch("app.pipeline.analysis_evidence.structured", side_effect=extract), \
+             patch("app.pipeline.synthesize.structured", return_value=expected) as final:
+            progress = AsyncMock()
+            await synthesize(self.settings.model_copy(update={"mock_ai": False}), context, transcript, observations, [part], progress)
+        self.assertGreater(len(segments), 1)
+        self.assertEqual([call.args for call in progress.await_args_list],
+                         [("segments", index, len(segments), part["title"]) for index in range(len(segments))]
+                         + [("synthesis", 0, 0, "")])
+        self.assertEqual("".join(segments), transcript)
+        payload = final.call_args.args[3]
+        self.assertLessEqual(encoded_size(payload), INPUT_BYTES)
+        current = payload["sources"][0]
+        self.assertEqual(current["id"], source_id)
+        self.assertEqual(len(current["segment_notes"]), len(segments))
 
     async def test_synthesis_recognizes_flowchart_aliases_but_rejects_fences_and_other_diagrams(self):
         observations = await signals(self.settings, uuid4(), {}, "Original workshop evidence")

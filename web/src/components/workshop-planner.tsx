@@ -1,5 +1,8 @@
 "use client";
 
+import { AnalysisProgress } from "./analysis-progress";
+import { FieldSuggestions } from "./field-suggestions";
+
 import { useBrowserTimeZone, useI18n } from "@/components/i18n";
 
 
@@ -29,6 +32,8 @@ export function WorkshopPlanner({ id, workshops, enabled, mode, transcriptEnable
   const timeZone = useBrowserTimeZone();
 
   const [creating, setCreating] = useState(false);
+  const [title, setTitle] = useState("");
+  const [focus, setFocus] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
@@ -69,11 +74,13 @@ export function WorkshopPlanner({ id, workshops, enabled, mode, transcriptEnable
         <p className="mt-1 text-xs leading-5 text-slate-500">{t("Tulevaisuudessa notetaker liittyy sovittuihin työpajoihin. MVP:ssä kokouslinkki on vain suunnittelutieto: tallenna palaveri itse ja lisää aineisto valitulle työpajalle Havainnoi-näkymässä.")}</p></div>
     </div>
     </details>
-    <button className="button-primary mt-5" disabled={!enabled || !!busy} onClick={() => setCreating(!creating)}>
+    <button className="button-primary mt-5" disabled={!enabled || !!busy} onClick={() => { setTitle(""); setFocus(""); setCreating(!creating); }}>
       {creating ? t("Sulje uuden työpajan lomake") : t("+ Suunnittele työpaja")}</button>
     {creating && <form method="post" className="workshop-create mt-5 space-y-4" onSubmit={create}>
-      <label>{t("Työpajan nimi")}<input name="title" required maxLength={200} placeholder={`${t("Työpaja")} ${workshops.length + 1} – ${t("nykytilan kartoitus")}`} /></label>
-      <label>{t("Työpajan tavoite ja kysymykset")}<textarea name="notes" rows={3} maxLength={10000} placeholder={t("Mitä juuri tässä työpajassa selvitetään? Ketkä osallistuvat?")} /></label>
+      <FieldSuggestions disabled={!enabled || !!busy} fields={[{ field: "workshop_title", value: title, fill: setTitle },
+        { field: "workshop_focus", value: focus, fill: setFocus }]} />
+      <label>{t("Työpajan nimi")}<input name="title" required maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)} placeholder={`${t("Työpaja")} ${workshops.length + 1} – ${t("nykytilan kartoitus")}`} /></label>
+      <label>{t("Työpajan tavoite ja kysymykset")}<textarea name="notes" rows={3} maxLength={10000} value={focus} onChange={(event) => setFocus(event.target.value)} placeholder={t("Mitä juuri tässä työpajassa selvitetään? Ketkä osallistuvat?")} /></label>
       <label>{t("Ajankohta (valinnainen)")}<input name="scheduled_at" type="datetime-local" /></label>
       <label>{t("Kokouslinkki (valinnainen)")}<input name="meeting_url" type="url" maxLength={1000} placeholder="https://teams.microsoft.com/..." /></label>
       <button className="button-primary" disabled={!!busy}>{busy === "new" ? t("Tallennetaan…") : t("Tallenna työpaja")}</button>
@@ -108,6 +115,7 @@ export function WorkshopPlanner({ id, workshops, enabled, mode, transcriptEnable
         <details className="mt-4"><summary>{t("Työpajan aineisto ja analyysi")}</summary>
           <WorkshopTranscript id={id} workshop={workshop} enabled={transcriptEnabled && !busy} canAnalyze={canAnalyze && !busy} onSaved={onSaved} />
         </details>
+        <AnalysisProgress workshop={workshop} />
         <p className="field-hint mt-3">{t("Lisätty")} {new Intl.DateTimeFormat(locale === "fi" ? "fi-FI" : "en-GB",
           { timeZone, dateStyle: "short", timeStyle: "short" }).format(new Date(workshop.created_at))}</p>
       </article>)}

@@ -86,7 +86,8 @@ export function WorkshopTranscript({ id, workshop, enabled, canAnalyze, onSaved 
       <textarea className="mt-3" readOnly rows={6} value={workshop.transcript_vtt} aria-label={`${t("Tallennettu transkriptio:")} ${workshop.title}`} /></details>}
     {error && <p className="error-message mt-3" role="alert">{error}</p>}
     {workshop.pain_points_json && "error" in workshop.pain_points_json && <p className="error-message mt-3" role="alert">
-      {t("Analyysi epäonnistui:")} {workshop.pain_points_json.error}</p>}
+      {t("Analyysi epäonnistui:")} {t(workshop.pain_points_json.error)}{" "}
+      {t("Aineisto on tallessa. Voit yrittää uudelleen painikkeella Analysoi työpaja.")}</p>}
     {notice && <p className="notice mt-3" role="status">{notice}</p>}
   </div>;
 }

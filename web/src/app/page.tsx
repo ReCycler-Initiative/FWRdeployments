@@ -32,7 +32,10 @@ export default async function Home() {
             {project.target_systems.map((system, index) => <span className="system-tag" key={`${system}-${index}`}>{system}</span>)}
           </div>
           <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
-            <StatusBadge status={project.status} />
+            <div className="flex flex-wrap items-center gap-2">
+              {project.iteration_number !== null && <strong>{t("Kierros")} {project.iteration_number}</strong>}
+              <StatusBadge status={project.status} iterationStatus={project.iteration_status} />
+            </div>
             <time className="text-xs text-slate-500" dateTime={project.created_at}>
               {new Intl.DateTimeFormat(locale === "fi" ? "fi-FI" : "en-GB", { dateStyle: "medium" }).format(new Date(project.created_at))}
             </time>

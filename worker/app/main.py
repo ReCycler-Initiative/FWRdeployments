@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
+from openai import BadRequestError
 from psycopg import Error
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
@@ -14,6 +15,7 @@ from app.agents.chain import ROLES, run_chain
 from app.config import Settings
 from app.models import AnalyzeRequest, BuildRequest, OutputRequest
 from app.outputs import generate_output
+from app.suggestions import SuggestionRequest, suggest
 from app.pipeline.signals import signals
 from app.pipeline.synthesize import generate_agenda, synthesize
 from app.pipeline.transcribe import transcribe
@@ -175,6 +177,51 @@ class AgendaRequest(BaseModel):
     session_id: UUID | None = None
 
 
+@app.post("/api/projects/{project_id}/suggest-fields")
+async def suggest_fields(project_id: UUID, body: SuggestionRequest) -> dict:
+    if settings.mock_ai:
+        raise HTTPException(409, "AI-ehdotukset edellyttävät AI-tilaa.")
+    real_config()
+    async with pool.connection() as connection:
+        project = await (await connection.execute(
+            "SELECT title,description,target_systems,language FROM projects WHERE id=%s", (project_id,),
+        )).fetchone()
+        if not project:
+            raise HTTPException(404, "Project not found")
+        candidate = None
+        if body.candidate_id:
+            candidate = await (await connection.execute(
+                """SELECT title,left(summary,2000) AS summary,benefits,risks,generation_mode,implementation_status,
+                   left(implementation_notes,1500) AS implementation_notes FROM solution_candidates
+                   WHERE project_id=%s AND id=%s""", (project_id, body.candidate_id),
+            )).fetchone()
+            if not candidate:
+                raise HTTPException(404, "Candidate not found in project")
+        elif set(body.fields) & {"rationale", "hypothesis", "refinement", "tracking", "review"}:
+            raise HTTPException(422, "Select a solution first")
+        documents = await (await connection.execute(
+            """SELECT filename,left(content_text,1200) AS excerpt FROM context_documents
+               WHERE project_id=%s ORDER BY created_at DESC LIMIT 5""", (project_id,),
+        )).fetchall()
+        transcripts = await (await connection.execute(
+            """SELECT title,left(content,1200) AS excerpt FROM workshop_transcripts
+               WHERE project_id=%s ORDER BY created_at DESC LIMIT 5""", (project_id,),
+        )).fetchall()
+        decision = await (await connection.execute(
+            """SELECT decision_rationale,hypothesis FROM ooda_iterations
+               WHERE project_id=%s AND selected_solution_id=%s ORDER BY iteration_number DESC LIMIT 1""",
+            (project_id, body.candidate_id),
+        )).fetchone()
+    try:
+        async with asyncio.timeout(110):
+            result = await suggest(settings, body, {"project": project, "candidate": candidate,
+                "documents": documents, "transcripts": transcripts, "decision": decision})
+    except Exception as exc:
+        logger.exception("Field suggestion failed for %s", project_id)
+        raise HTTPException(502, "AI-ehdotusten haku epäonnistui. Yritä uudelleen.") from exc
+    return result.model_dump()
+
+
 @app.post("/api/projects/{project_id}/generate-output")
 async def output(project_id: UUID, body: OutputRequest) -> dict:
     async with pool.connection() as connection:
@@ -299,7 +346,7 @@ async def analyze(project_id: UUID, body: AnalyzeRequest) -> dict:
             await connection.execute(
                 """UPDATE sessions SET pain_points_json = %s, processed_at = NULL,
                    current_state_mermaid = NULL, analysis_mode = NULL WHERE id = %s""",
-                (Jsonb({"status": "running"}), body.session_id),
+                (Jsonb({"status": "running", "phase": "transcript"}), body.session_id),
             )
             await connection.execute(
                 "UPDATE ooda_iterations SET status='ORIENT' WHERE project_id=%s AND status='OBSERVE'", (project_id,),
@@ -318,11 +365,6 @@ async def extract_context(project_id: UUID, body: ContextFileRequest) -> dict:
         project = await locked_project(connection, project_id)
         if project["status"] not in ("PREPARATION", "CANDIDATES_READY", "READY_FOR_REVIEW"):
             raise HTTPException(409, "Taustamateriaaleja ei voi lisätä käsittelyn aikana.")
-        decided = await (await connection.execute(
-            "SELECT id FROM ooda_iterations WHERE project_id=%s AND status='ACT'", (project_id,),
-        )).fetchone()
-        if decided:
-            raise HTTPException(409, "Kierroksen päätös on vahvistettu. Katselmoi tuotos ja päätä kierros Toimi-osiossa ennen aineiston muuttamista.")
     try:
         path = project_file(settings.media_dir, project_id, body.path)
         text = await asyncio.wait_for(asyncio.to_thread(extract_text, path), timeout=30)
@@ -341,19 +383,35 @@ def failure_detail(exc: BaseException) -> str:
     if isinstance(exc, TimeoutError):
         return "Job exceeded JOB_TIMEOUT_SECONDS"
     # Provider exceptions can contain request bodies, URLs and credentials.
+    if isinstance(exc, BadRequestError) and exc.code == "context_length_exceeded":
+        return "Mallin kontekstiraja ylittyi. Käytä suuremman kontekstin mallia tai rajaa analysoitavaa aineistoa."
     if isinstance(exc, ValueError):
         return str(exc)[:1000]
     return f"{type(exc).__name__}: provider or job failed; see worker logs"
 
 
 async def analysis_job(project_id: UUID, session_id: UUID, session: dict, context: dict) -> None:
+    async def progress(phase: str, completed: int = 0, total: int = 0, source: str = "") -> None:
+        state = {"status": "running", "phase": phase}
+        if total:
+            state.update(completed=completed, total=total, source=source)
+        async with pool.connection() as connection:
+            await connection.execute(
+                """UPDATE sessions SET pain_points_json=%s WHERE id=%s AND project_id=%s
+                   AND pain_points_json->>'status'='running'""", (Jsonb(state), session_id, project_id),
+            )
+
     try:
         async with asyncio.timeout(settings.job_timeout_seconds):
             logger.info("Analysis started project=%s session=%s", project_id, session_id)
             language = context["project"].get("language", "fi")
             transcript = await transcribe(settings, project_id, session, language)
+            await progress("signals")
             observations = await signals(settings, project_id, session, transcript, language)
-            result = await synthesize(settings, context, transcript, observations)
+            if settings.mock_ai:
+                await progress("synthesis")
+            result = await synthesize(settings, context, transcript, observations, session.get("transcripts"), progress)
+            await progress("saving")
             async with pool.connection() as connection:
                 async with connection.transaction():
                     project = await locked_project(connection, project_id)

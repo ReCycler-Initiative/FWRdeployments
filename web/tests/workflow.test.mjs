@@ -87,6 +87,23 @@ test("iteration-aware saving reuses one open iteration and preserves completed d
     const sessionId = (await saved.json()).session_id;
     const second = (await db.query("SELECT * FROM ooda_iterations WHERE project_id=$1 AND status <> 'COMPLETED'", [id])).rows[0];
     assert.equal(second.iteration_number, 2);
+    const edit = (description, expected_description) => fetch(route, {
+      ...json({ description, expected_description }), method: "PATCH",
+    });
+    const newGoal = "A revised goal after the first cycle";
+    assert.equal((await edit("   ", "Keep baseline and decision history")).status, 400);
+    assert.equal((await edit(newGoal, "Keep baseline and decision history")).status, 200);
+    assert.equal((await edit("Stale change", "Keep baseline and decision history")).status, 409);
+    const latest = await (await fetch(route)).json();
+    assert.equal(latest.project.description, newGoal);
+    assert.equal(latest.iteration.id, second.id);
+    const listing = await (await fetch(`${base}/api/projects`)).json();
+    assert.equal(listing.find((item) => item.id === id).iteration_number, 2);
+    const dashboard = await (await fetch(base, { headers: { Cookie: "frw_locale=en" } })).text();
+    const card = dashboard.match(new RegExp(`<a\\b[^>]*href="/projects/${id}"[^>]*>[\\s\\S]*?</a>`))?.[0];
+    assert.ok(card);
+    assert.match(card, /A revised goal after the first cycle/);
+    assert.match(card.replace(/<!--.*?-->/g, ""), /Cycle 2/);
     assert.equal(second.baseline_version_id, latestBaseline);
     assert.equal((await db.query("SELECT iteration_id FROM sessions WHERE id=$1", [sessionId])).rows[0].iteration_id, second.id);
     assert.deepEqual((await db.query("SELECT * FROM ooda_iterations WHERE id=$1", [first.id])).rows[0], locked);
@@ -144,17 +161,69 @@ test("OODA workspace separates evidence, interpretation, approval and feedback w
     assert.match(oriented, /Understand the situation before deciding/);
     assert.match(oriented, /Analyze workshop/);
     assert.doesNotMatch(oriented, /Compare solution candidates/);
+    await db.query("UPDATE sessions SET pain_points_json=$2 WHERE id=$1", [sessionId, JSON.stringify({
+      status: "running", phase: "segments", completed: 2, total: 5, source: "Pilot transcript",
+    })]);
+    const progress = await view(1);
+    assert.match(progress, /Pilot transcript/);
+    assert.match(progress, /<progress\b[^>]*value="2"[^>]*max="5"/);
 
     await db.query("UPDATE sessions SET processed_at=NOW(),pain_points_json='[]',analysis_mode='mock' WHERE id=$1", [sessionId]);
-    const candidate = (await db.query(
+    let candidate = (await db.query(
       "INSERT INTO solution_candidates(project_id,title,generation_mode) VALUES($1,'Keep this decision','mock') RETURNING id", [id],
     )).rows[0].id;
     await db.query("UPDATE projects SET status='CANDIDATES_READY' WHERE id=$1", [id]);
     const decided = await view(2);
+    assert.doesNotMatch(decided, /<progress\b/);
     assert.match(decided, /Choose the next action/);
     assert.match(decided, /Keep this decision/);
     assert.doesNotMatch(decided, /Observation strength/);
 
+    const alternative = (await db.query(
+      "INSERT INTO solution_candidates(project_id,title) VALUES($1,'Alternative') RETURNING id", [id],
+    )).rows[0].id;
+    await confirmDecision(base, id, alternative);
+    const route = `${base}/api/projects/${id}`;
+    const snapshot = async () => (await fetch(route)).json();
+    const initial = await snapshot();
+    const replace = (candidate_id, cycleId, delivery) => fetch(`${route}/decision`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ candidate_id, expected_iteration_id: cycleId,
+        replace: { expected_revision: 0, expected_delivery_id: delivery },
+        decision_rationale: "Changed after comparing the alternatives.", hypothesis: "Test with one team." }),
+    });
+    assert.match(await view(3), /Change solution/);
+    assert.equal((await replace(candidate, initial.iteration.id, null)).status, 201);
+    const corrected = await snapshot();
+    assert.equal(corrected.iteration.iteration_number, 2);
+    assert.equal(corrected.completed_iterations[0].selected_title, "Alternative");
+    assert.equal(corrected.completed_iterations[0].accepted_delivery_id, null);
+    assert.equal(corrected.sessions[0].id, sessionId);
+    assert.equal((await replace(alternative, initial.iteration.id, null)).status, 409);
+    candidate = corrected.iteration.selected_solution_id;
+    const firstPlan = await fetch(`${route}/approve`, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ candidate_id: candidate, delivery_mode: "PLAN", expected_delivery_id: null }) });
+    assert.equal(firstPlan.status, 200);
+    const priorDelivery = (await snapshot()).project.active_delivery_id;
+    const other = corrected.candidates.find((item) => item.title === "Alternative").id;
+    assert.equal((await replace(other, corrected.iteration.id, null)).status, 409);
+    assert.equal((await replace(other, corrected.iteration.id, priorDelivery)).status, 201);
+    const revised = await snapshot();
+    assert.equal(revised.completed_iterations[0].prior_delivery_id, priorDelivery);
+    assert.equal(revised.iteration.iteration_number, 3);
+    assert.equal(revised.project.active_delivery_id, null);
+    assert.ok(revised.artifacts.some((file) => file.path.startsWith(`delivery/${priorDelivery}/`)));
+    const { title, description, target_systems, language } = revised.project;
+    const details = { title: "Updated workspace", description: "Updated goal", target_systems: ["CRM"], language: "en" };
+    const patch = (expected) => fetch(route, { method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...details, expected }) });
+    assert.equal((await patch({ title, description, target_systems, language })).status, 200);
+    assert.equal((await patch(details)).status, 200);
+    const advanced = await snapshot();
+    assert.equal(advanced.iteration.iteration_number, 4);
+    assert.equal(advanced.completed_iterations[0].continued_reason, "goal");
+    for (const [key, value] of Object.entries(details)) assert.deepEqual(advanced.project[key], value);
+    candidate = advanced.candidates.find((item) => item.title === "Keep this decision").id;
     await confirmDecision(base, id, candidate);
     await db.query("UPDATE solution_candidates SET implementation_notes='Measured improvement' WHERE id=$1", [candidate]);
     const output = await fetch(`${base}/api/projects/${id}/approve`, {
@@ -180,6 +249,13 @@ test("OODA workspace separates evidence, interpretation, approval and feedback w
     });
     assert.equal(staleReview.status, 409, "Review must identify the current output");
     await completeDecision(base, id);
+    assert.match(await view(3), /Last completed cycle:/);
+    assert.equal((await snapshot()).completed_iterations.length, 4);
+    const completedAlternative = after.candidates.find((item) => item.title === "Alternative").id;
+    assert.equal((await replace(completedAlternative, after.iteration.id, after.project.active_delivery_id)).status, 201);
+    const continued = await snapshot();
+    assert.equal(continued.iteration.iteration_number, 5);
+    assert.equal(continued.completed_iterations[0].accepted_delivery_id, after.project.active_delivery_id);
     const feedback = new FormData();
     feedback.set("file", new File(["Observed effects from the experiment"], "feedback.txt"));
     feedback.set("title", "Feedback workshop");
@@ -189,12 +265,14 @@ test("OODA workspace separates evidence, interpretation, approval and feedback w
     assert.match(await view(1), /Feedback workshop/);
     const nextLoop = await (await fetch(`${base}/api/projects/${id}`)).json();
     assert.equal(nextLoop.sessions.length, 2);
-    assert.equal(nextLoop.iteration.iteration_number, after.iteration.iteration_number + 1);
+    assert.equal(nextLoop.iteration.iteration_number, continued.iteration.iteration_number + 1);
+    assert.equal(nextLoop.completed_iterations[0].continued_reason, "evidence");
+    assert.ok(nextLoop.sessions.some((item) => item.id === sessionId));
     assert.notEqual(nextLoop.iteration.id, after.iteration.id);
     assert.equal((await db.query("SELECT status FROM ooda_iterations WHERE id=$1", [after.iteration.id])).rows[0].status, "COMPLETED");
-    assert.equal(nextLoop.candidates.find((item) => item.id === candidate).is_selected, true);
-    assert.equal(nextLoop.candidates.find((item) => item.id === candidate).is_superseded, true);
-    assert.equal(nextLoop.candidates.find((item) => item.id === candidate).implementation_notes, "Measured improvement");
+    const historical = (await db.query("SELECT is_superseded,implementation_notes FROM solution_candidates WHERE id=$1", [candidate])).rows[0];
+    assert.equal(historical.is_superseded, true);
+    assert.equal(historical.implementation_notes, "Measured improvement");
   } finally {
     if (id) {
       await db.query("DELETE FROM projects WHERE id=$1", [id]);

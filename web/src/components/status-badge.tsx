@@ -1,7 +1,7 @@
 "use client";
 
 import { useI18n } from "./i18n";
-import type { ProjectStatus } from "@/lib/types";
+import type { Iteration, ProjectStatus } from "@/lib/types";
 
 export const statusLabels: Record<ProjectStatus, string> = {
   PREPARATION: "Valmistelu",
@@ -19,9 +19,11 @@ export const statusStages: Record<ProjectStatus, number> = {
   READY_FOR_REVIEW: 3,
 };
 
-export function StatusBadge({ status }: { status: ProjectStatus }) {
+export function StatusBadge({ status, iterationStatus }: { status: ProjectStatus; iterationStatus?: Iteration["status"] | null }) {
   const { t } = useI18n();
+  const label = iterationStatus === "COMPLETED" ? "Kierros päätetty"
+    : iterationStatus === "ACT" && status === "CANDIDATES_READY" ? "Päätös vahvistettu" : statusLabels[status];
   return <span className={`status-badge status-${status.toLowerCase()}`} title={status}>
-    <span aria-hidden="true" className="status-dot" />{t(statusLabels[status])}
+    <span aria-hidden="true" className="status-dot" />{t(label)}
   </span>;
 }

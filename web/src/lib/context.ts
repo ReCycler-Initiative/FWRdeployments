@@ -1,5 +1,5 @@
 import "server-only";
-import { ensureOpenIteration, requireEvidenceEditing, transaction } from "./db";
+import { continueCycle, transaction } from "./db";
 import { ApiError } from "./api";
 import { contextDocumentSchema } from "./types";
 
@@ -14,8 +14,7 @@ export async function saveContext(id: string, input: {
     if (!["PREPARATION", "CANDIDATES_READY", "READY_FOR_REVIEW"].includes(project.rows[0].status)) {
       throw new ApiError(409, "Taustamateriaaleja voi lisätä valmistelussa tai työpajojen välillä.");
     }
-    await requireEvidenceEditing(client, id);
-    await ensureOpenIteration(client, id);
+    await continueCycle(client, id, "evidence");
     const result = await client.query(
       `INSERT INTO context_documents
        (project_id, filename, content_text, source_type, source_url, source_revision, storage_path)

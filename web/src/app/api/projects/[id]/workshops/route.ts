@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { apiResponse, ApiError, jsonBody, projectId, requireSameOrigin, type ProjectRoute } from "@/lib/api";
-import { ensureOpenIteration, requireEvidenceEditing, transaction } from "@/lib/db";
+import { continueCycle, transaction } from "@/lib/db";
 import { sessionSchema } from "@/lib/types";
 
 export async function POST(request: Request, context: ProjectRoute) {
@@ -23,8 +23,7 @@ export async function POST(request: Request, context: ProjectRoute) {
       if (!["PREPARATION", "CANDIDATES_READY", "READY_FOR_REVIEW"].includes(project.rows[0].status)) {
         throw new ApiError(409, "Työpajoja voi suunnitella valmistelussa tai työpajojen välillä.");
       }
-      await requireEvidenceEditing(client, id);
-      await ensureOpenIteration(client, id);
+      await continueCycle(client, id, "evidence");
       const result = await client.query(
         "INSERT INTO sessions (project_id,title,notes,scheduled_at,meeting_url) VALUES ($1,$2,$3,$4,$5) RETURNING *",
         [id, input.title, input.notes, input.scheduled_at, input.meeting_url || null],

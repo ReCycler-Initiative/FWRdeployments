@@ -19,6 +19,8 @@ import { WorkshopPlanner } from "./workshop-planner";
 import { AiModeNotice, GenerationNotice } from "./ai-notice";
 import { WorkshopTranscript } from "./workshop-transcript";
 import { DeleteProject } from "./delete-project";
+import { AnalysisProgress } from "./analysis-progress";
+import { FieldSuggestions, SuggestionsContext } from "./field-suggestions";
 
 const stages = [
   { label: "Havainnoi", name: "Observe", description: "Aineisto ja työpajat" },
@@ -45,6 +47,9 @@ export function WorkspaceView({ initial }: { initial: Workspace }) {
   const timeZone = useBrowserTimeZone();
 
   const [workspace, setWorkspace] = useState(initial);
+  const [descriptionDraft, setDescriptionDraft] = useState<{
+    original: Workspace["project"]; title: string; text: string; systems: string; language: "fi" | "en";
+  } | null>(null);
   const [stage, setStage] = useState(initial.iteration?.status === "ACT" ? 3 : statusStages[initial.project.status]);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -56,6 +61,9 @@ export function WorkspaceView({ initial }: { initial: Workspace }) {
   const [draftCandidateId, setDraftCandidateId] = useState<string | null>(null);
   const [decisionRationale, setDecisionRationale] = useState("");
   const [hypothesis, setHypothesis] = useState("");
+  const [replacement, setReplacement] = useState<{
+    iterationId: string; expected_revision: number; expected_delivery_id: string | null;
+  } | null>(null);
   const [feedback, setFeedback] = useState("");
   const tabs = useRef<Array<HTMLButtonElement | null>>([]);
   const [refinement, setRefinement] = useState("");
@@ -74,13 +82,16 @@ export function WorkspaceView({ initial }: { initial: Workspace }) {
   const session = uploadedSessions.find((session) => session.id === viewedSessionId) ?? pendingSession ?? uploadedSessions[0];
   const points = Array.isArray(session?.pain_points_json) ? session.pain_points_json : [];
   const failedTask = tasks.find((task) => task.status === "failed");
-  const preparing = !decisionLocked && ["PREPARATION", "CANDIDATES_READY", "READY_FOR_REVIEW"].includes(project.status);
-  const analysisRunning = sessions.some((session) => session.pain_points_json
+  const preparing = ["PREPARATION", "CANDIDATES_READY", "READY_FOR_REVIEW"].includes(project.status);
+  const analyzingWorkshop = sessions.find((session) => session.pain_points_json
     && "status" in session.pain_points_json && session.pain_points_json.status === "running");
+  const analysisRunning = !!analyzingWorkshop;
   const polling = (project.status === "BUILDING" && !failedTask) || analysisRunning;
-  const transcriptEnabled = project.status !== "BUILDING" && !decisionLocked && !analysisRunning && !busy;
-  const canAnalyze = transcriptEnabled;
-  const canDecide = !!iteration && !decisionLocked && !analysisRunning
+  const transcriptEnabled = project.status !== "BUILDING" && !analysisRunning && !busy;
+  const canAnalyze = transcriptEnabled && !decisionLocked;
+  const decisionBase = iteration ?? workspace.completed_iterations[0];
+  const editingDecision = !!replacement && replacement.iterationId === decisionBase?.id;
+  const canDecide = ((!!iteration && !decisionLocked) || editingDecision) && !analysisRunning
     && ["CANDIDATES_READY", "READY_FOR_REVIEW"].includes(project.status);
   const canCreateOutput = decisionLocked && !!selectedCandidate && !selectedCandidate.is_superseded
     && !analysisRunning && ["CANDIDATES_READY", "READY_FOR_REVIEW"].includes(project.status);
@@ -97,6 +108,18 @@ export function WorkspaceView({ initial }: { initial: Workspace }) {
   function navigateStage(index: number) {
     setStage(index);
     tabs.current[index]?.focus();
+  }
+
+  function changeSolution() {
+    if (!decisionBase) return;
+    setReplacement({ iterationId: decisionBase.id, expected_revision: decisionBase.decision_history.length,
+      expected_delivery_id: project.active_delivery_id });
+    setDraftCandidateId(null);
+    setDecisionRationale("");
+    setHypothesis("");
+    setNotice(null);
+    setError(null);
+    navigateStage(2);
   }
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
@@ -128,6 +151,7 @@ export function WorkspaceView({ initial }: { initial: Workspace }) {
       const next = await refresh();
       if (nextStage !== undefined) setStage(nextStage);
       setNotice(name === "agenda" ? t("Työpajarunko on tallennettu.") : name === "context" ? t("Taustamateriaali on tallennettu.")
+        : name === "description" ? t("Projektin tiedot on tallennettu.")
         : name === "upload" ? t("Työpajan aineisto on tallennettu. Käynnistä analyysi työpajan tiedoista.")
           : name === "decision" ? t("Päätös on vahvistettu. Tuotoksia tai agenttityötä ei vielä käynnistetty.")
             : name === "complete" ? t("Kierros on päätetty ja katselmointi tallennettu uutena baselinena.")
@@ -168,11 +192,19 @@ export function WorkspaceView({ initial }: { initial: Workspace }) {
 
   async function confirmDecision(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!draftCandidate || !iteration) { setError(t("Valitse tämän kierroksen ajantasainen ratkaisuehdotus.")); return; }
-    await mutate("decision", () => requestJson(`${base}/decision`, postJson({
-      candidate_id: draftCandidate.id, expected_iteration_id: iteration.id,
+    if (!draftCandidate || !decisionBase) { setError(t("Valitse tämän kierroksen ajantasainen ratkaisuehdotus.")); return; }
+    await mutate("decision", async () => {
+      await requestJson(`${base}/decision`, postJson({
+      candidate_id: draftCandidate.id, expected_iteration_id: decisionBase.id,
       decision_rationale: decisionRationale, hypothesis,
-    }), z.unknown()), 3);
+      ...(editingDecision && replacement ? { replace: {
+        expected_revision: replacement.expected_revision, expected_delivery_id: replacement.expected_delivery_id,
+      } } : {}),
+      }), z.unknown());
+      setReplacement(null);
+      setFeedback("");
+      setRefinement("");
+    }, 3);
   }
 
   async function createOutput(event: FormEvent<HTMLFormElement>) {
@@ -193,20 +225,72 @@ export function WorkspaceView({ initial }: { initial: Workspace }) {
     }), z.unknown()), 0);
   }
 
-  return <main className="shell workspace-shell">
+  return <SuggestionsContext value={{ id, enabled: workspace.ai.status === "available" && workspace.ai.mode === "ai" && workspace.ai.openai_configured }}><main className="shell workspace-shell">
     <Link href="/" className="text-sm text-slate-500">{t("← Kaikki projektit")}</Link>
     <header className="page-heading mt-6">
       <div><p className="eyebrow">{t("FRWDeployments-projektityötila")}</p><h1>{project.title}</h1>
-        <p className="subtitle max-w-3xl whitespace-pre-wrap">{project.description}</p>
+        {descriptionDraft ? <form className="mt-4 space-y-3" onSubmit={(event) => {
+          event.preventDefault();
+          void mutate("description", async () => {
+            const { title, description, target_systems, language } = descriptionDraft.original;
+            await requestJson(base, { ...postJson({ title: descriptionDraft.title, description: descriptionDraft.text,
+              target_systems: descriptionDraft.systems.split(/[,\n]/).map((system) => system.trim()).filter(Boolean),
+              language: descriptionDraft.language, expected: { title, description, target_systems, language } }),
+              method: "PATCH" }, z.object({ description: z.string() }));
+            setDescriptionDraft(null);
+          });
+        }}>
+          <label>{t("Projektin otsikko")}<input autoFocus required maxLength={200} value={descriptionDraft.title} disabled={!!busy}
+            onChange={(event) => setDescriptionDraft({ ...descriptionDraft, title: event.target.value })} /></label>
+          <label>{t("Tavoitekuvaus")}<textarea required rows={4} maxLength={10000} value={descriptionDraft.text}
+            disabled={!!busy} onChange={(event) => setDescriptionDraft({ ...descriptionDraft, text: event.target.value })} /></label>
+          <FieldSuggestions disabled={!!busy} fields={[{ field: "description", value: descriptionDraft.text,
+            fill: (text) => setDescriptionDraft((draft) => draft && !draft.text.trim() ? { ...draft, text } : draft) }]} />
+          <label>{t("Nykyiset järjestelmät")}<textarea rows={2} value={descriptionDraft.systems} disabled={!!busy}
+            onChange={(event) => setDescriptionDraft({ ...descriptionDraft, systems: event.target.value })} />
+            <span className="field-hint">{t("Erottele järjestelmät pilkuilla tai rivinvaihdoilla.")}</span></label>
+          <label>{t("Projektin sisältökieli")}<select value={descriptionDraft.language} disabled={!!busy}
+            onChange={(event) => setDescriptionDraft({ ...descriptionDraft, language: event.target.value === "en" ? "en" : "fi" })}>
+            <option value="fi">Suomi</option><option value="en">English</option></select></label>
+          {(decisionLocked || !iteration) && <p className="notice">{t("Tavoitteen tai järjestelmien muutos aloittaa seuraavan kierroksen nykyisen työn pohjalta.")}</p>}
+          <div className="flex flex-wrap gap-2">
+            <button className="button-primary" disabled={!!busy || !descriptionDraft.title.trim() || !descriptionDraft.text.trim()}>{t("Tallenna projektin tiedot")}</button>
+            <button type="button" className="button-secondary" disabled={!!busy} onClick={() => setDescriptionDraft(null)}>{t("Peruuta")}</button>
+          </div>
+        </form> : <>
+          <p className="subtitle max-w-3xl whitespace-pre-wrap">{project.description}</p>
+          <button className="button-secondary mt-2" disabled={!!busy || analysisRunning || project.status === "BUILDING"}
+            onClick={() => setDescriptionDraft({ original: project, title: project.title, text: project.description ?? "",
+              systems: project.target_systems.join("\n"), language: project.language })}>{t("Muokkaa projektin tietoja")}</button>
+        </>}
         <div className="mt-4 flex flex-wrap gap-2">{project.target_systems.map((system, index) =>
           <span key={`${system}-${index}`} className="system-tag">{system}</span>)}</div>
       </div>
       <div className="flex shrink-0 flex-col items-end gap-3">
-        <StatusBadge status={project.status} />
+        {iteration ? <strong className="system-tag">{t("Käynnissä oleva kierros:")} {iteration.iteration_number}</strong>
+          : workspace.completed_iterations[0] && <strong>{t("Viimeisin päätetty kierros:")} {workspace.completed_iterations[0].iteration_number}</strong>}
+        <StatusBadge status={project.status} iterationStatus={(iteration ?? workspace.completed_iterations[0])?.status} />
         <DeleteProject id={id} title={project.title} disabled={!!busy || analysisRunning || (project.status === "BUILDING" && !failedTask)
           || tasks.some((task) => task.status === "pending" || task.status === "running")} />
       </div>
     </header>
+    {(workspace.completed_iterations.length > 0 || !!iteration?.decision_history.length) &&
+      <details className="workspace-disclosure mb-5"><summary>{t("Päätöshistoria")}</summary>
+        {[...(iteration ? [iteration] : []), ...workspace.completed_iterations].map((cycle) =>
+          <section className="mt-4" key={cycle.id}><h3>{t("Kierros")} {cycle.iteration_number}</h3>
+            {cycle.decision_history.map((previous, index) => <details key={index}>
+              <summary>{t("Aiempi ratkaisu:")} {previous.title}</summary>
+              <p>{previous.rationale}</p><p>{previous.hypothesis}</p>
+              {previous.delivery_id && workspace.artifacts.filter((file) => file.path.startsWith(`delivery/${previous.delivery_id}/`))
+                .map((file) => <div key={file.path}><a href={`${base}/artifacts?path=${encodeURIComponent(file.path)}&download=1`}>{file.path.split("/").pop()}</a></div>)}
+            </details>)}
+            {cycle.selected_title && <p><strong>{cycle.selected_title}</strong> · {cycle.decision_rationale}</p>}
+            {cycle.continued_reason && <p>{t({ solution: "Ratkaisu vaihtui", goal: "Tavoite muuttui", evidence: "Aineisto muuttui" }[cycle.continued_reason])}
+              {" → "}{t("Kierros")} {cycle.iteration_number + 1}</p>}
+            {cycle.prior_delivery_id && workspace.artifacts.filter((file) => file.path.startsWith(`delivery/${cycle.prior_delivery_id}/`))
+              .map((file) => <div key={file.path}><a href={`${base}/artifacts?path=${encodeURIComponent(file.path)}&download=1`}>{file.path.split("/").pop()}</a></div>)}
+          </section>)}
+      </details>}
     <AiModeNotice ai={workspace.ai} />
     <div className="project-overview mb-6" aria-label={t("Projektin yhteenveto")}>
       <div><span className="overview-number">{documents.length}</span><span>{t("taustalähdettä")}</span></div>
@@ -246,7 +330,7 @@ export function WorkspaceView({ initial }: { initial: Workspace }) {
     {notice && <p className="notice mb-5" role="status">{notice}</p>}
 
     {stage === 0 && <section id="stage-0" role="tabpanel" aria-labelledby="tab-0" className="space-y-6">
-      {decisionLocked && <p className="notice">{t("Kierroksen päätös on vahvistettu. Katselmoi tuotos ja päätä kierros Toimi-osiossa ennen aineiston muuttamista.")}</p>}
+      {decisionLocked && <p className="notice">{t("Aineiston muuttaminen aloittaa uuden kierroksen. Aiempi päätös säilyy historiassa.")}</p>}
       <div className="workspace-section-heading"><div><p className="eyebrow">Observe</p>
         <h2>{t("Yhteinen tietopohja")}</h2><p className="subtitle">{t("Lisää aineistoa, suunnittele keskustelu tai tuo uuden kokeilun havainnot. Tallennus ei käynnistä analyysiä.")}</p></div>
         <button className="button-secondary" onClick={() => navigateStage(1)}>{t("Muodosta tilannekuva →")}</button>
@@ -311,7 +395,7 @@ export function WorkspaceView({ initial }: { initial: Workspace }) {
         <p className="subtitle">{t("Signaalit ovat tulkinnan tukena, eivät todisteita osallistujien tunteista. Varmista havainnot yhdessä asiakkaan kanssa.")}</p></div>
         <button className="button-secondary" onClick={() => navigateStage(0)}>{t("Täydennä havaintoja")}</button>
       </div>
-      {analysisRunning && <p className="notice" role="status">{t("Analyysi on käynnissä. Tila päivittyy automaattisesti 2 sekunnin välein.")}</p>}
+      {analyzingWorkshop && <AnalysisProgress workshop={analyzingWorkshop} />}
       {!session && <div className="panel empty-state"><h2>{t("Tilannekuva alkaa havainnoista")}</h2>
         <p>{t("Lisää ensimmäinen työpajatallenne tai litterointi.")}</p>
         <button className="button-primary mt-5" onClick={() => navigateStage(0)}>{t("Lisää aineistoa")}</button></div>}
@@ -359,14 +443,18 @@ export function WorkspaceView({ initial }: { initial: Workspace }) {
       {!candidates.length && <div className="panel empty-state"><h2>{t("Vaihtoehdot syntyvät analyysistä")}</h2>
         <p>{t("Kokoa ja analysoi aineisto ensin. Mitään ratkaisua ei valita automaattisesti.")}</p>
         <button className="button-primary mt-5" onClick={() => navigateStage(1)}>{t("Muodosta tilannekuva →")}</button></div>}
-      {decisionLocked && <section className="panel space-y-4"><h2>{t("Vahvistettu päätös")}</h2>
+      {decisionLocked && !editingDecision && <section className="panel space-y-4"><h2>{t("Vahvistettu päätös")}</h2>
         <h3>{selectedCandidate?.title}</h3><p className="whitespace-pre-wrap">{iteration.decision_rationale}</p>
         <p className="whitespace-pre-wrap">{iteration.hypothesis}</p>
-        <p className="notice">{t("Kierroksen päätös on lukittu. Tuotostyyppiä voi vaihtaa Toimi-osiossa muuttamatta ratkaisua. Uusi ratkaisu edellyttää uutta päätöskierrosta.")}</p>
+        {canCreateOutput && <button className="button-secondary" disabled={!!busy} onClick={changeSolution}>{t("Vaihda ratkaisua")}</button>}
         <button className="button-primary" onClick={() => navigateStage(3)}>{t("Siirry tekemään tuotoksia →")}</button>
       </section>}
-      {!iteration && candidates.length > 0 && <p className="notice">{t("Aloita seuraava kierros lisäämällä uutta aineistoa ja analysoimalla se. Aiemmat päätökset ja tuotokset säilyvät.")}</p>}
-      {candidates.length > 0 && !decisionLocked && <>
+      {!iteration && decisionBase && !editingDecision && <button className="button-secondary" disabled={!!busy}
+        onClick={changeSolution}>{t("Vaihda ratkaisua")}</button>}
+      {editingDecision && <div className="notice"><p><strong>{t("Nykyinen ratkaisu:")} {selectedCandidate?.title}</strong></p>
+        <p>{t("Vahvista vaihto aloittaaksesi uuden kierroksen samoilla lähtötiedoilla. Aiempi päätös ja tuotokset säilyvät historiassa.")}</p>
+        <button className="button-secondary" disabled={!!busy} onClick={() => { setReplacement(null); navigateStage(3); }}>{t("Peruuta vaihto")}</button></div>}
+      {candidates.length > 0 && (!decisionLocked || editingDecision) && <>
           <div><h2>{t("Vertaa ratkaisukandidaatteja")}</h2><p className="subtitle mb-5">{t("Valinta on luonnos, kunnes vahvistat päätöksen. Ehdotuksen valitseminen ei tee API-kutsuja eikä käynnistä tuotosta.")}</p>
             <div className="candidate-grid">{candidates.map((candidate, index) => <article className={`panel candidate-card ${candidate.id === draftCandidateId ? "selected" : ""}`} key={candidate.id}>
               <p className="eyebrow">{t("Vaihtoehto")} {String.fromCharCode(65 + index)}{candidate.id === draftCandidateId ? t(" · Valittu") : ""}</p>
@@ -379,7 +467,7 @@ export function WorkspaceView({ initial }: { initial: Workspace }) {
               <div><h3 className="mb-2 text-sm">{t("Riskit ja huomioitavaa")}</h3><ul>{candidate.risks.map((risk, i) => <li key={i}>{risk}</li>)}</ul></div>
               <details><summary>{t("Ratkaisukuvaus ja ehdotettu toimintatapa")}</summary><pre className="agenda mt-3">{candidate.architecture_spec}</pre></details>
               <button type="button" className="button-secondary mt-auto" aria-pressed={candidate.id === draftCandidateId}
-                disabled={!!busy || !canDecide || candidate.is_superseded || candidate.iteration_id !== iteration?.id}
+                disabled={!!busy || !canDecide || candidate.is_superseded || candidate.iteration_id !== decisionBase?.id || (editingDecision && candidate.is_selected)}
                 onClick={() => setDraftCandidateId(candidate.id)}>
                 {candidate.id === draftCandidateId ? t("Valittu päätösluonnokseen") : t("Valitse ratkaisuehdotus")}</button>
             </article>)}</div>
@@ -387,14 +475,19 @@ export function WorkspaceView({ initial }: { initial: Workspace }) {
           {canDecide && <form className="panel space-y-5" onSubmit={confirmDecision}>
             <h2>{t("Vahvista seuraava teko")}</h2>
             <p>{draftCandidate?.title ?? t("Valitse ensin ratkaisuehdotus yllä olevista vaihtoehdoista.")}</p>
+            <FieldSuggestions key={draftCandidate?.id} candidateId={draftCandidate?.id}
+              disabled={!!busy || !draftCandidate || draftCandidate.is_superseded} fields={[
+                { field: "rationale", value: decisionRationale, fill: setDecisionRationale },
+                { field: "hypothesis", value: hypothesis, fill: setHypothesis },
+              ]} />
             <label>{t("Miksi tämä ratkaisu?")}<textarea required rows={3} maxLength={5000} value={decisionRationale}
               onChange={(event) => setDecisionRationale(event.target.value)} disabled={!!busy} /></label>
             <label>{t("Seuraava teko ja onnistumiskriteeri")}<textarea required rows={4} maxLength={5000} value={hypothesis}
               placeholder={t("Mitä kokeillaan seuraavaksi, ja mistä tiedetään sen auttaneen?")}
               onChange={(event) => setHypothesis(event.target.value)} disabled={!!busy} /></label>
             <p className="field-hint">{t("Vahvistus tallentaa päätöksen ja siirtää kierroksen ACT-tilaan. Se ei generoi dokumentteja eikä käynnistä agentteja.")}</p>
-            <button className="button-primary" disabled={!!busy || !draftCandidate || draftCandidate.is_superseded || draftCandidate.iteration_id !== iteration?.id}>
-              {busy === "decision" ? t("Tallennetaan…") : t("Vahvista päätös ja siirry toimimaan")}</button>
+            <button className="button-primary" disabled={!!busy || !draftCandidate || draftCandidate.is_superseded || draftCandidate.iteration_id !== decisionBase?.id}>
+              {busy === "decision" ? t("Tallennetaan…") : editingDecision ? t("Vahvista ratkaisun vaihto") : t("Vahvista päätös ja siirry toimimaan")}</button>
           </form>}
         </>}
     </section>}
@@ -405,7 +498,8 @@ export function WorkspaceView({ initial }: { initial: Workspace }) {
           : project.delivery_mode === "PLAN" ? t("Toteutussuunnitelma") : t("Tuotokset")}</h2>
         <p className="subtitle">{project.status === "READY_FOR_REVIEW" ? t("Valittu lopputulos on valmis katselmoitavaksi. Tarkista tuotosten alkuperämerkinnät.")
           : polling ? t("Tila ja lokit päivittyvät automaattisesti 2 sekunnin välein.") : t("Tuotos tukee ratkaisua. Koodausta tai agentteja ei tarvita kaikkiin ratkaisuihin.")}</p></div>
-      {selectedCandidate && <button className="button-secondary" onClick={() => navigateStage(2)}>{t("Katso päätös tai ratkaisuvaihtoehdot")}</button>}
+      {canCreateOutput || (!iteration && decisionBase) ? <button className="button-secondary" disabled={!!busy} onClick={changeSolution}>{t("Vaihda ratkaisua")}</button>
+        : selectedCandidate && <button className="button-secondary" onClick={() => navigateStage(2)}>{t("Katso päätös tai ratkaisuvaihtoehdot")}</button>}
       {canCreateOutput ? <form className="panel space-y-5" onSubmit={createOutput}>
         <div><h2>{t("Tarvitsetko dokumentin tai toteutuksen?")}</h2>
           <p className="subtitle">{t("Tuotos tukee vahvistettua ratkaisua. Voit vaihtaa tuotostyyppiä tai tehdä uuden version ilman uutta ratkaisupäätöstä.")}</p></div>
@@ -416,6 +510,8 @@ export function WorkspaceView({ initial }: { initial: Workspace }) {
         </select></label>
         <label>{t("Tuotoksen rajaus tai tarkennukset")}<textarea rows={3} maxLength={5000} value={refinement}
           onChange={(event) => setRefinement(event.target.value)} disabled={!!busy} /></label>
+        <FieldSuggestions key={`${selectedCandidate.id}/${deliveryMode}`} candidateId={selectedCandidate.id} outputType={deliveryMode}
+          disabled={!!busy} fields={[{ field: "refinement", value: refinement, fill: setRefinement }]} />
         {isWrittenOutput(deliveryMode) && <p className="notice">{demo
           ? t("Demotilassa syntyy paikallinen mallipohjaluonnos aineisto-otteineen. Aineistopohjainen AI-generointi edellyttää OpenAI API:n käyttöönottoa.")
           : t("Generointi käyttää OpenAI API:a ja voi olla maksullista. Tuotos on ihmisen tarkistettava AI-luonnos.")}</p>}
@@ -466,16 +562,18 @@ export function WorkspaceView({ initial }: { initial: Workspace }) {
         <p className="subtitle">{t("Valmis dokumentti ei todista vaikutusta. Kirjaa katselmointi, havaittu vaikutus tai vielä puuttuva näyttö ennen seuraavaa kierrosta.")}</p>
         <label>{t("Katselmointi ja opit")}<textarea required rows={4} maxLength={10000} value={feedback}
           onChange={(event) => setFeedback(event.target.value)} disabled={!!busy} /></label>
+        <FieldSuggestions key={project.active_delivery_id} candidateId={iteration.selected_solution_id ?? undefined}
+          disabled={!!busy} fields={[{ field: "review", value: feedback, fill: setFeedback }]} />
         <button className="button-primary" disabled={!!busy}>{busy === "complete" ? t("Tallennetaan…") : t("Hyväksy katselmointi ja päätä kierros")}</button>
       </form>}
       <section className="loop-return panel">
         <div><p className="eyebrow">{t("Takaisin havaintoihin")}</p><h2>{t("Mitä toiminnasta opittiin?")}</h2>
           <p className="subtitle">{decisionLocked
-            ? t("Kierroksen päätös on vahvistettu. Katselmoi tuotos ja päätä kierros Toimi-osiossa ennen aineiston muuttamista.")
+            ? t("Aineiston muuttaminen aloittaa uuden kierroksen. Aiempi päätös säilyy historiassa.")
             : t("Kirjaa vaikutukset seurannan muistiinpanoihin. Lisää kokeilun palaute uutena työpaja-aineistona ja päivitä tilannekuva. Aiemmat päätökset ja toimitukset säilyvät.")}</p>
         </div>
-        <button className="button-secondary" disabled={decisionLocked || !!busy} onClick={() => navigateStage(0)}>{t("Lisää uusia havaintoja")} <span aria-hidden="true">↻</span></button>
+        <button className="button-secondary" disabled={!!busy} onClick={() => navigateStage(0)}>{t("Lisää uusia havaintoja")} <span aria-hidden="true">↻</span></button>
       </section>
     </section>}
-  </main>;
+  </main></SuggestionsContext>;
 }

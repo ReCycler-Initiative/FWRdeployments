@@ -9,6 +9,9 @@ export const projectStatuses = [
 ] as const;
 export const agentRoles = ["architect", "coder", "data", "qa"] as const;
 export const uuid = z.string().uuid();
+export const suggestionField = z.enum(["description", "workshop_title", "workshop_focus", "rationale", "hypothesis", "refinement", "tracking", "review"]);
+export type SuggestionField = z.infer<typeof suggestionField>;
+export const suggestionsSchema = z.object({ suggestions: z.array(z.object({ field: suggestionField, text: z.string().trim().min(1).max(1500) })) });
 export const generationModeSchema = z.enum(["mock", "ai"]);
 export type GenerationMode = z.infer<typeof generationModeSchema>;
 export const workerCapabilitiesSchema = z.object({
@@ -90,7 +93,11 @@ export const sessionSchema = z.object({
   pain_points_json: z.union([
     z.array(painPointSchema),
     z.object({ error: z.string() }),
-    z.object({ status: z.enum(["pending", "running"]) }),
+    z.object({ status: z.enum(["pending", "running"]),
+      phase: z.enum(["transcript", "signals", "segments", "synthesis", "saving"]).optional(),
+      completed: z.number().int().nonnegative().optional(), total: z.number().int().positive().optional(),
+      source: z.string().optional(),
+    }),
   ]).nullable(),
   current_state_mermaid: z.string().nullable(),
   title: z.string(),
@@ -126,14 +133,21 @@ export const iterationSchema = z.object({
   id: uuid,
   project_id: uuid,
   iteration_number: z.number().int().positive(),
+  decision_history: z.array(z.object({
+    candidate_id: uuid, title: z.string(), rationale: z.string(), hypothesis: z.string(),
+    decided_at: timestamp, delivery_id: uuid.nullable(), delivery_mode: deliveryModeSchema.nullable(),
+  })),
   status: z.enum(["OBSERVE", "ORIENT", "ACT", "COMPLETED"]),
   baseline_version_id: uuid,
   selected_solution_id: uuid.nullable(),
+  selected_title: z.string().nullable().optional(),
   decision_rationale: z.string().nullable(),
   hypothesis: z.string().nullable(),
   decided_at: timestamp.nullable(),
   completed_at: timestamp.nullable(),
   accepted_delivery_id: uuid.nullable(),
+  continued_reason: z.enum(["solution", "goal", "evidence"]).nullable(),
+  prior_delivery_id: uuid.nullable(),
 });
 export type Iteration = z.infer<typeof iterationSchema>;
 export const agentTaskSchema = z.object({
@@ -180,6 +194,7 @@ export interface Workspace {
   tasks: AgentTask[];
   artifacts: Artifact[];
   iteration: Iteration | null;
+  completed_iterations: Iteration[];
 }
 export type StoredWorkspace = Omit<Workspace, "artifacts" | "ai">;
 
@@ -192,4 +207,5 @@ export const workspaceSchema = z.object({
   tasks: z.array(agentTaskSchema),
   artifacts: z.array(z.object({ path: z.string(), size: z.number() })),
   iteration: iterationSchema.nullable(),
+  completed_iterations: z.array(iterationSchema),
 });

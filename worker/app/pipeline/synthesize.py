@@ -1,5 +1,6 @@
 from app.config import Settings
 from app.models import Agenda, SignalResult, Synthesis
+from app.pipeline.analysis_evidence import ProgressReporter, analysis_input
 from app.providers import structured
 
 
@@ -47,8 +48,12 @@ async def generate_agenda(settings: Settings, context: dict) -> str:
     )
 
 
-async def synthesize(settings: Settings, context: dict, transcript: str, signal_result: SignalResult) -> Synthesis:
+async def synthesize(settings: Settings, context: dict, transcript: str, signal_result: SignalResult,
+                     active_parts: list[dict] | None = None, progress: ProgressReporter | None = None) -> Synthesis:
     if not settings.mock_ai:
+        data = await analysis_input(settings, context, transcript, signal_result.model_dump(), active_parts, progress)
+        if progress:
+            await progress("synthesis", 0, 0, "")
         result = await structured(
             settings, Synthesis,
             "Return exactly three solution candidates with string-array benefits/risks and concrete "
@@ -66,13 +71,19 @@ async def synthesize(settings: Settings, context: dict, transcript: str, signal_
             "explicitly label timestamps as estimated; never pretend audio or face signals exist. "
             "When analysis_transcripts is provided, each pain point must set transcript_id to a listed source ID. "
             "Each transcript has its own local clock; never merge timestamps into one video clock. "
-            "Use the transcript headings to associate evidence with its source.",
-            {**context, "transcript_vtt": transcript, "signal_fusion": signal_result.model_dump()},
+            "Use transcript headings or source IDs to associate evidence with its source. "
+            "When segment_notes are provided, quote only verbatim passages from the current transcript, "
+            "not summaries or earlier workshops.",
+            data,
             language=context["project"].get("language", "fi"),
         )
         sources = {str(part["id"]) for part in context.get("analysis_transcripts", [])}
         if sources and any(str(point.transcript_id) not in sources for point in result.pain_points):
             raise ValueError("Pain points must reference an active transcript from this workshop")
+        if "sources" in data:
+            originals = {str(part["id"]): part["content"] for part in active_parts or []}
+            if any(point.quote not in originals.get(str(point.transcript_id), transcript) for point in result.pain_points):
+                raise ValueError("The analysis returned a quotation not found in the source segment")
         return result
     if context["project"].get("language") == "en":
         return Synthesis(

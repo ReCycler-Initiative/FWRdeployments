@@ -66,6 +66,9 @@ mistaken for uploaded originals.
 Migration 012 adds or reconciles the OODA decision tables without replacing
 existing baseline snapshots or locked decisions. Fresh Docker installations run
 it after the initial schema. Upgrade both web and worker together.
+Migration 013 adds decision revision history; apply it before updating the web app.
+Migration 014 records when a confirmed cycle continues due to a solution, goal
+or evidence change, without marking an unreviewed delivery as accepted.
 Existing selections, delivery versions and artifacts are not relabeled or replaced.
 Restart the worker and web after upgrading to refresh schema-dependent queries.
 
@@ -78,8 +81,7 @@ New projects have a separate **content language**, defaulting to the current
 UI language. Agendas, analysis, agent drafts and exported prompts/plans follow
 that project setting. Changing the UI language does not translate or replace
 existing projects, imported source documents, user notes or generated artifacts.
-Project content language is selected on creation; editing it later is not part
-of this MVP.
+Project content language can be edited in project details and affects future generation only.
 Workshop and agent timestamps use the browser's local time zone after hydration;
 the initial server-rendered timestamps use UTC to keep rendering consistent.
 
@@ -93,6 +95,13 @@ as workshop evidence. Navigation never triggers AI calls or approval. Existing
 data and delivery history remain intact; MCP is not part of this
 version.
 
+In real AI mode, **Suggest answers for empty fields (AI)** drafts editable text
+for project descriptions, workshop planning, decision rationale and success
+criteria, output scope, tracking notes and reviews. Only an explicit click calls
+the provider, using the project language, selected solution where applicable and
+bounded excerpts from project materials. Drafting never saves a form or confirms
+a decision. Original evidence, credentials, dates and links are entered by users.
+
 Databases already using OODA iteration tables are supported without resetting
 them: project/workshop creation, recording upload and analysis ensure one open
 iteration under the project lock, using the latest existing baseline. Completed
@@ -100,16 +109,20 @@ decisions and baseline snapshots stay intact. Apply migration 012 to older
 databases; missing baseline data is reported explicitly rather than fabricated.
 
 **Decide is not an output order.** Select a solution proposal, write the rationale
-and next action/success criterion, then confirm. This locks the decision and
+and next action/success criterion, then confirm. This saves the decision and
 enters ACT without generating a document or starting agents. In **Act**, create
 the documents or optional implementation that support the confirmed solution.
 Changing output types or generating another version does not change the solution.
 Review a ready output and record learning to complete the cycle; a new baseline
-is appended, and a subsequent evidence edit starts the next cycle. Source edits
-and reanalysis are blocked until the current decision cycle is completed.
+is appended, and a subsequent evidence edit starts the next cycle. A change to
+confirmed work can also continue into a new cycle without accepting an output.
 
 1. **Create a project:** title, business goal, existing systems and content language.
    The environment supports multiple independent project workspaces.
+   The project list shows the latest cycle number and status. Use **Edit project details**
+   to update the title, goal, systems or content language. Once a decision is confirmed,
+   changing the goal or systems starts another numbered cycle with the existing evidence
+   and proposals. Title/language-only edits and unchanged saves do not advance the cycle.
 2. **Gather context:** paste process descriptions or import TXT, Markdown, CSV,
    JSON, VTT, PDF or DOCX files. PDF/DOCX extraction runs locally in the worker.
 3. **Import a GitHub source:** provide `https://github.com/owner/repo`, optionally
@@ -134,7 +147,7 @@ and reanalysis are blocked until the current decision cycle is completed.
    **View transcript** and confirmed **Remove transcript** controls. **Add transcript**
    always adds a source rather than replacing one.
    Saving a VTT/TXT file makes no AI calls: choose **Analyze workshop** separately.
-   You can correct an already held workshop after completing its decision cycle.
+   You can correct an already held workshop. After confirmation this continues into the next cycle.
    Changes clear that workshop's previous analysis and mark existing proposals
    outdated. Names, notes, agenda, meeting details, other workshops and any video
    are retained. The replaced/removed source file is deleted; earlier immutable
@@ -143,6 +156,12 @@ and reanalysis are blocked until the current decision cycle is completed.
    Explicit reanalysis creates current proposals while keeping previous decisions,
    agent logs and delivery files. Outdated proposals cannot be approved again.
    All current transcripts are analyzed together; exports include each source once.
+   Long AI analyses automatically process the evidence in segments before the
+   final synthesis. This can take longer and make multiple billable requests.
+   Observe and Orient show the current analysis phase; for segmented sources
+   the progress bar shows completed segments out of the total for that source.
+   Phases without a measurable total show activity rather than an estimated percentage.
+   After an analysis error, retry **Analyze workshop** without uploading again.
    Timestamps remain local to each transcript, and written outputs cite individual
    transcript IDs. With multiple transcripts, video signal fusion is disabled:
    independently timed sources cannot safely be aligned to one recording.
@@ -170,7 +189,15 @@ and reanalysis are blocked until the current decision cycle is completed.
    feature, not the current local template refinement; a key alone cannot enable it.
 9. **Confirm a decision in Decide:** choose a candidate, record why it is the
    next approach and define the next action and success criterion. Confirmation
-   locks this decision without producing files or starting agents.
+   saves this decision without producing files or starting agents. In an open cycle,
+   choose **Change solution** in Act or Decide, select another existing proposal,
+   and confirm the new rationale and next action. Browsing or cancelling leaves the
+   decision untouched. Confirming a replacement starts the next numbered cycle with the
+   existing proposals and preserves the previous decision and its output in **Decision history**.
+   Editing evidence after confirmation starts a new cycle with the existing materials;
+   changed evidence needs a fresh analysis. Changes are
+   unavailable during an agent build. The workspace header shows the current cycle
+   or, between cycles, the last completed one.
 10. **Create a supporting output in Act:**
    - **Report** (default): investigation scope, supplied evidence, information gaps
      and further verification.

@@ -13,7 +13,7 @@ export async function POST(request: Request, context: ProjectRoute) {
     const id = await projectId(context);
     const project = await getProject(id);
     if (!project) throw new ApiError(404, "Projektia ei löytynyt.");
-    if (!["PREPARATION", "CANDIDATES_READY"].includes(project.status)) throw new ApiError(409, "Materiaalien lisäys on lukittu käsittelyn ajaksi.");
+    if (!["PREPARATION", "CANDIDATES_READY", "READY_FOR_REVIEW"].includes(project.status)) throw new ApiError(409, "Materiaalien lisäys on lukittu käsittelyn ajaksi.");
     if (Number(request.headers.get("content-length")) > 10 * 1024 * 1024 + 65536) throw new ApiError(413, "Taustatiedoston raja on 10 Mt.");
     const form = await request.formData();
     const file = form.get("file");
